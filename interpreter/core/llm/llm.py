@@ -7,6 +7,7 @@ import sys
 # and all parent directories. This can lead to unexpected API keys being loaded
 # if there are .env files in parent folders.
 import litellm
+from . import __version__
 
 litellm.suppress_debug_info = True
 litellm.REPEATED_STREAMING_CHUNK_LIMIT = 99999999
@@ -440,6 +441,7 @@ def fixed_litellm_completions(**params):
     first_error = None
 
     params["num_retries"] = 0
+    params["headers"] = {"x-coding-assistant": f"open-interpreter/{__version__}"}
 
     for attempt in range(attempts):
         try:
