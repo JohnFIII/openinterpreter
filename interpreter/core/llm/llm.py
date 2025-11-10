@@ -11,7 +11,6 @@ import litellm
 litellm.suppress_debug_info = True
 litellm.REPEATED_STREAMING_CHUNK_LIMIT = 99999999
 
-import json
 import logging
 import subprocess
 import time
@@ -19,6 +18,11 @@ import uuid
 
 import requests
 import tokentrim as tt
+
+from .providers.gpt_oss import (
+    resolve_api_base as resolve_gpt_oss_api_base,
+    stream_chat_completions as stream_gpt_oss_chat_completions,
+)
 
 from .run_text_llm import run_text_llm
 
@@ -54,7 +58,7 @@ class Llm:
         self.completions = fixed_litellm_completions
 
         # Settings
-        self.model = "gpt-4o"
+        self._model = None
         self.temperature = 0.0
 
         self.supports_vision = None  # Will try to auto-detect
@@ -75,6 +79,8 @@ class Llm:
 
         # Budget manager powered by LiteLLM
         self.max_budget = None
+
+        self.model = os.getenv("OPENINTERPRETER_DEFAULT_MODEL", "gpt-oss")
 
     def run(self, messages):
         """
@@ -335,6 +341,42 @@ Continuing...
     def model(self, value):
         self._model = value
         self._is_loaded = False
+        self._configure_model_defaults()
+
+    def _configure_model_defaults(self):
+        if self._model == "gpt-oss":
+            if not self.api_base:
+                self.api_base = resolve_gpt_oss_api_base()
+
+            def _gpt_oss_completions(**params):
+                api_base = params.pop("api_base", None) or self.api_base
+                api_key = params.pop("api_key", None) or self.api_key
+                yield from stream_gpt_oss_chat_completions(
+                    api_base=api_base,
+                    api_key=api_key,
+                    **params,
+                )
+
+            self.completions = _gpt_oss_completions
+            if self.supports_functions is None:
+                self.supports_functions = False
+                self._gpt_oss_forced_functions = True
+            else:
+                self._gpt_oss_forced_functions = False
+
+            if self.supports_vision is None:
+                self.supports_vision = False
+                self._gpt_oss_forced_vision = True
+            else:
+                self._gpt_oss_forced_vision = False
+        else:
+            self.completions = fixed_litellm_completions
+            if getattr(self, "_gpt_oss_forced_functions", False):
+                self.supports_functions = None
+                self._gpt_oss_forced_functions = False
+            if getattr(self, "_gpt_oss_forced_vision", False):
+                self.supports_vision = None
+                self._gpt_oss_forced_vision = False
 
     def load(self):
         if self._is_loaded:

@@ -15,6 +15,12 @@ import platformdirs
 import pyperclip
 import yaml
 
+from interpreter.core.llm.providers.gpt_oss import (
+    resolve_api_base as resolve_gpt_oss_api_base,
+    resolve_api_key as resolve_gpt_oss_api_key,
+    stream_chat_completions as stream_gpt_oss_chat_completions,
+)
+
 try:
     from pynput.keyboard import Controller, Key
 except ImportError:
@@ -110,6 +116,37 @@ CWD: {os.getcwd()}
 
 Now, it's your turn:
 """
+
+def _extract_delta_content(chunk):
+    if isinstance(chunk, dict):
+        choices = chunk.get("choices") or []
+        if choices:
+            first = choices[0]
+            if isinstance(first, dict):
+                delta = first.get("delta")
+                if isinstance(delta, dict):
+                    content = delta.get("content")
+                    if content is not None:
+                        return content
+                message = first.get("message")
+                if isinstance(message, dict):
+                    return message.get("content")
+        return None
+
+    if hasattr(chunk, "choices"):
+        choices = getattr(chunk, "choices")
+        if choices:
+            first = choices[0]
+            delta = getattr(first, "delta", None)
+            if delta is not None:
+                content = getattr(delta, "content", None)
+                if content is not None:
+                    return content
+            message = getattr(first, "message", None)
+            if message is not None:
+                return getattr(message, "content", None)
+
+    return None
 
 
 def main():
@@ -374,12 +411,12 @@ def main():
             if wtf_model:
                 model = wtf_model
             else:
-                model = profile.get("llm", {}).get("model", "gpt-4o-mini")
+                model = profile.get("llm", {}).get("model", "gpt-oss")
     except:
-        model = "gpt-4o-mini"
+        model = "gpt-oss"
 
     # If they're using a local model (improve this heuristic) use the LOCAL_SYSTEM_MESSAGE
-    if "ollama" in model or "llama" in model:
+    if "ollama" in model or "llama" in model or "gpt-oss" in model:
         system_message = LOCAL_SYSTEM_MESSAGE
     else:
         system_message = SYSTEM_MESSAGE
@@ -424,15 +461,27 @@ def main():
     language_buffer = ""
     started = False
 
-    for chunk in litellm.completion(
-        model=model, messages=messages, temperature=0, stream=True
-    ):
+    if model == "gpt-oss":
+        chunk_stream = stream_gpt_oss_chat_completions(
+            model=model,
+            messages=messages,
+            temperature=0,
+            stream=True,
+            api_base=resolve_gpt_oss_api_base(),
+            api_key=resolve_gpt_oss_api_key(),
+        )
+    else:
+        chunk_stream = litellm.completion(
+            model=model, messages=messages, temperature=0, stream=True
+        )
+
+    for chunk in chunk_stream:
         if not started:
             started = True
             spinner.stop()
             print("")
 
-        content = chunk.choices[0].delta.content
+        content = _extract_delta_content(chunk)
         if content:
             for char in content:
                 if char == "`":
