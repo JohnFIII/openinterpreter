@@ -17,6 +17,11 @@ os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 import litellm
 from jupyter_client import KernelManager
 
+from interpreter.core.llm.providers.gpt_oss import (
+    resolve_api_base as resolve_gpt_oss_api_base,
+    stream_chat_completions as stream_gpt_oss_chat_completions,
+)
+
 from ..base_language import BaseLanguage
 
 DEBUG_MODE = False
@@ -180,9 +185,59 @@ import matplotlib.pyplot as plt
                             params["api_key"] = self.computer.interpreter.llm.api_key
 
                         response = ""
-                        for chunk in litellm.completion(**params):
-                            content = chunk.choices[0].delta.content
-                            if type(content) == str:
+                        def _extract_delta_content(chunk):
+                            if isinstance(chunk, dict):
+                                choices = chunk.get("choices") or []
+                                if choices:
+                                    first = choices[0]
+                                    if isinstance(first, dict):
+                                        delta = first.get("delta")
+                                        if isinstance(delta, dict):
+                                            content = delta.get("content")
+                                            if isinstance(content, str):
+                                                return content
+                                        message = first.get("message")
+                                        if isinstance(message, dict):
+                                            content = message.get("content")
+                                            if isinstance(content, str):
+                                                return content
+                                return None
+
+                            if hasattr(chunk, "choices"):
+                                choices = getattr(chunk, "choices")
+                                if choices:
+                                    first = choices[0]
+                                    delta = getattr(first, "delta", None)
+                                    if delta is not None:
+                                        content = getattr(delta, "content", None)
+                                        if isinstance(content, str):
+                                            return content
+                                    message = getattr(first, "message", None)
+                                    if message is not None:
+                                        content = getattr(message, "content", None)
+                                        if isinstance(content, str):
+                                            return content
+
+                            return None
+
+                        llm = self.computer.interpreter.llm
+                        litellm_params = dict(params)
+                        if llm.api_key and "api_key" not in litellm_params:
+                            litellm_params["api_key"] = llm.api_key
+
+                        if llm.model == "gpt-oss":
+                            api_key_override = litellm_params.pop("api_key", None)
+                            chunk_iterator = stream_gpt_oss_chat_completions(
+                                api_base=resolve_gpt_oss_api_base(llm.api_base),
+                                api_key=api_key_override,
+                                **litellm_params,
+                            )
+                        else:
+                            chunk_iterator = litellm.completion(**litellm_params)
+
+                        for chunk in chunk_iterator:
+                            content = _extract_delta_content(chunk)
+                            if isinstance(content, str):
                                 response += content
 
                         # Parse the response for input tags
